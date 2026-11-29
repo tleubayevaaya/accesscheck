@@ -1,1 +1,253 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AccessCheck — Проверка доступности МГН</title>
+  <style>
+    :root {
+      --bg: #f0f7f9;
+      --card: #ffffff;
+      --text: #0f2933;
+      --muted: #52717d;
+      --border: #d0e4eb;
+      --accent: linear-gradient(135deg, #0ea5e9, #0d9488);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #08151a;
+        --card: #10242c;
+        --text: #e6f4f8;
+        --muted: #8fb3c0;
+        --border: #1e3f4d;
+      }
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
+    .container { max-width: 680px; margin: 0 auto; }
+    header { text-align: center; padding: 16px 0 22px; }
+    h1 {
+      margin: 0; font-size: 2.2rem; font-weight: 800;
+      background: var(--accent); -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .subtitle { color: var(--muted); margin-top: 6px; font-size: 0.95rem; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 18px;
+      padding: 20px; margin-bottom: 16px; box-shadow: 0 8px 24px rgba(13, 148, 136, 0.08);
+    }
+    label { display: block; font-weight: 600; margin-bottom: 8px; font-size: 0.95rem; }
+    select, input[type="number"], input[type="file"] {
+      width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 1rem; margin-bottom: 14px;
+    }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 480px) { .grid { grid-template-columns: 1fr; } }
+    .preview-box { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .preview-box img { width: 80px; height: 80px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); }
+    button.primary {
+      width: 100%; padding: 16px; border: none; border-radius: 14px; color: #fff;
+      font-size: 1.05rem; font-weight: 700; cursor: pointer; background: var(--accent);
+      box-shadow: 0 6px 20px rgba(14, 165, 233, 0.3);
+    }
+    button.primary:disabled { opacity: 0.6; cursor: not-allowed; }
+    .res-card { border-left: 6px solid #ccc; }
+    .status-violation { border-left-color: #ef4444; background: rgba(239, 68, 68, 0.06); }
+    .status-ok { border-left-color: #10b981; background: rgba(16, 185, 129, 0.06); }
+    .status-check { border-left-color: #f59e0b; background: rgba(245, 158, 11, 0.06); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 8px; font-size: 0.8rem; font-weight: 700; margin-bottom: 8px; }
+    .badge-violation { background: #fee2e2; color: #b91c1c; }
+    .badge-ok { background: #d1fae5; color: #047857; }
+    .badge-check { background: #fef3c7; color: #b45309; }
+    .norm-quote { font-size: 0.9rem; padding: 10px; border-radius: 10px; background: var(--bg); margin: 10px 0; border-left: 3px solid #0ea5e9; }
+    details { margin-top: 20px; font-size: 0.85rem; color: var(--muted); }
+    pre { white-space: pre-wrap; background: var(--card); padding: 12px; border-radius: 12px; border: 1px solid var(--border); overflow-x: auto; }
+    .disclaimer { text-align: center; font-size: 0.85rem; color: var(--muted); margin-top: 24px; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>AccessCheck</h1>
+    <div class="subtitle">ИИ-проверка доступности для МГН по СП РК 3.06-101-2012</div>
+  </header>
 
+  <div class="card">
+    <label>1. Загрузите 1–3 фото (вход, пандус, порог, санузел)</label>
+    <input type="file" id="photos" accept="image/*" multiple>
+    <div class="preview-box" id="preview"></div>
+
+    <label>2. Тип объекта</label>
+    <select id="objType">
+      <option>Общественное здание</option>
+      <option>Учебное здание</option>
+      <option>Магазин</option>
+      <option>Медицинское учреждение</option>
+      <option>Офис</option>
+      <option>Кафе</option>
+    </select>
+
+    <label>3. Известные замеры (необязательно)</label>
+    <div class="grid">
+      <input type="number" id="threshold" placeholder="Высота порога (мм)">
+      <input type="number" id="doorWidth" placeholder="Ширина двери (см)">
+      <input type="number" id="rampLen" placeholder="Длина пандуса (м)">
+      <input type="number" id="liftHeight" placeholder="Высота подъёма (см)">
+    </div>
+
+    <button class="primary" id="checkBtn" onclick="runCheck()">Проверить по нормам</button>
+  </div>
+
+  <div id="results"></div>
+
+  <details>
+    <summary>Как это работает (показать системный промпт)</summary>
+    <pre id="promptView"></pre>
+  </details>
+
+  <div class="disclaimer">Это первичная проверка, а не экспертиза.</div>
+</div>
+
+<script>
+  const ALLOWED_NORMS = [
+    "4.3.2.4", "4.3.2.5", "4.3.2.2", "4.3.2.22", "4.3.2.30", "4.3.2.20",
+    "4.3.2.21", "4.3.2.24", "4.3.2.25", "4.3.2.36", "4.3.2.28", "4.3.2.31",
+    "4.3.2.32", "4.3.1.11", "4.3.2.16", "4.3.2.11", "4.3.2.38", "4.3.4.1",
+    "4.3.4.3", "4.3.3.12", "4.3.3.16"
+  ];
+
+  const SYSTEM_PROMPT = `Ты эксперт по доступной среде в Казахстане. Проанализируй фото и замеры объекта по чек-листу: пандус, поручни, ширина двери, порог, лестница, лифт, санузел.
+Используй ТОЛЬКО эту базу норм СП РК 3.06-101-2012:
+4.3.2.4 ширина входной двери не менее 0,9 м;
+4.3.2.5 порог входной двери не более 14 мм;
+4.3.2.2 входная площадка с пандусом не менее 2,2×2,2 м;
+4.3.2.22 ширина пандуса не менее 1,2 м;
+4.3.2.30 уклон пандуса не более 5% (1:20), в стеснённых случаях до 8% (1:12) при подъёме не более 0,8 м;
+4.3.2.20 при подъёме 0,8 м и более пандус заменяют подъёмным устройством;
+4.3.2.21 площадки не менее 1,2×1,5 м в начале и конце пандуса, горизонтальная площадка через каждые 8–9 м;
+4.3.2.24 бортики пандуса не менее 0,05 м;
+4.3.2.25 поручни с обеих сторон лестниц и пандусов; пандус 0,7–0,9 м, лестница около 0,9 м;
+4.3.2.36 поручни продолжаются на 0,3 м за пределы пандуса;
+4.3.2.28 ширина марша открытой лестницы не менее 1,35 м;
+4.3.2.31 в марше от 3 до 12 ступеней, одиночные ступени заменяют пандусом;
+4.3.2.32 тактильные полосы за 0,6–0,8 м перед лестницей;
+4.3.1.11 перепад более 20 мм на дорожке требует пандуса;
+4.3.2.16 тамбур не менее 2,3 м глубиной и 1,5 м шириной;
+4.3.2.11 прозрачные двери с контрастной маркировкой на уровне 1,2–1,5 м;
+4.3.2.38 коридоры не менее 1,5 м (при разъезде 1,8 м);
+4.3.4.1 лифт нужен, если помещения выше или ниже этажа входа; кабина не менее 1,3×2,1 м;
+4.3.4.3 кнопка вызова лифта на высоте 0,9–1,2 м;
+4.3.3.12 универсальная кабина санузла не менее 1,65×2 м;
+4.3.3.16 двери уборных шириной не менее 0,9 м, открываются наружу.
+
+Верни ответ СТРОГО в формате JSON-массива без markdown-обёртки:
+[{"element":"Название элемента","status":"violation | ok | check","seen":"Что видно на фото","norm_id":"номер пункта (например 4.3.2.5) или пусто","norm_quote":"Цитата нормы","fix":"Что исправить или проверить"}]`;
+
+  document.getElementById('promptView').textContent = SYSTEM_PROMPT;
+  let compressedImages = [];
+
+  document.getElementById('photos').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files).slice(0, 3);
+    const preview = document.getElementById('preview');
+    preview.innerHTML = '';
+    compressedImages = [];
+
+    for (const file of files) {
+      const base64 = await resizeImage(file, 1024);
+      compressedImages.push(base64);
+      const img = document.createElement('img');
+      img.src = base64;
+      preview.appendChild(img);
+    }
+  });
+
+  function resizeImage(file, maxSize) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          let w = img.width, h = img.height;
+          if (w > maxSize || h > maxSize) {
+            if (w > h) { h = Math.round(h * maxSize / w); w = maxSize; }
+            else { w = Math.round(w * maxSize / h); h = maxSize; }
+          }
+          canvas.width = w; canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', 0.8));
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function runCheck() {
+    if (compressedImages.length === 0) {
+      alert('Загрузите хотя бы 1 фотографию!');
+      return;
+    }
+    const btn = document.getElementById('checkBtn');
+    const resultsDiv = document.getElementById('results');
+    btn.disabled = true;
+    btn.textContent = 'Анализируем фото... (10–15 сек)';
+    resultsDiv.innerHTML = '';
+
+    const measurements = [
+      `Тип объекта: ${document.getElementById('objType').value}`,
+      document.getElementById('threshold').value ? `Высота порога: ${document.getElementById('threshold').value} мм` : '',
+      document.getElementById('doorWidth').value ? `Ширина двери: ${document.getElementById('doorWidth').value} см` : '',
+      document.getElementById('rampLen').value ? `Длина пандуса: ${document.getElementById('rampLen').value} м` : '',
+      document.getElementById('liftHeight').value ? `Высота подъёма: ${document.getElementById('liftHeight').value} см` : ''
+    ].filter(Boolean).join('; ');
+
+    try {
+      const res = await fetch('/api/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: compressedImages,
+          measurements,
+          prompt: SYSTEM_PROMPT
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Ошибка сервера');
+      renderCards(data.items);
+    } catch (err) {
+      resultsDiv.innerHTML = `<div class="card status-violation">Ошибка: ${err.message}</div>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Проверить по нормам';
+    }
+  }
+
+  function renderCards(items) {
+    const resultsDiv = document.getElementById('results');
+    items.forEach(item => {
+      let status = item.status;
+      if (status === 'violation' && !ALLOWED_NORMS.includes((item.norm_id || '').trim())) {
+        status = 'check';
+      }
+
+      const map = {
+        violation: { cls: 'status-violation', badge: 'badge-violation', text: 'Нарушение' },
+        ok: { cls: 'status-ok', badge: 'badge-ok', text: 'Соответствует' },
+        check: { cls: 'status-check', badge: 'badge-check', text: 'Нужна проверка специалиста' }
+      };
+      const st = map[status] || map.check;
+
+      resultsDiv.innerHTML += `
+        <div class="card res-card ${st.cls}">
+          <span class="badge ${st.badge}">${st.text}</span>
+          <h3 style="margin: 4px 0 8px;">${item.element}</h3>
+          <p style="margin: 6px 0;"><strong>Что видно:</strong> ${item.seen}</p>
+          ${item.norm_id ? `<div class="norm-quote"><strong>СП РК 3.06-101-2012, п. ${item.norm_id}:</strong> ${item.norm_quote}</div>` : ''}
+          <p style="margin: 6px 0 0;"><strong>Рекомендация:</strong> ${item.fix}</p>
+        </div>
+      `;
+    });
+  }
+</script>
+</body>
+</html>
