@@ -30,11 +30,10 @@ export default async function handler(req, res) {
       });
     }
 
-    const models = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
     let lastError = 'Сервер ИИ временно перегружен';
 
-    for (const modelName of models) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    for (let attempt = 1; attempt <= 3; attempt++) {
       const apiRes = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -55,9 +54,12 @@ export default async function handler(req, res) {
       }
 
       lastError = raw?.error?.message || lastError;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
     }
 
-    return res.status(503).json({ error: `${lastError}. Подождите 10–15 секунд и нажмите «Проверить по нормам» ещё раз.` });
+    return res.status(503).json({ error: `${lastError}. Подождите 10 секунд и нажмите «Проверить по нормам» ещё раз.` });
   } catch (error) {
     return res.status(500).json({ error: error.message || 'Внутренняя ошибка сервера' });
   }
