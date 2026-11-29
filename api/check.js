@@ -3,9 +3,6 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Метод не поддерживается' });
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 9000);
-
   try {
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
@@ -33,37 +30,35 @@ export default async function handler(req, res) {
       });
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const apiRes = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingBudget: 0 }
-        }
-      })
-    });
+    const models = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+    let lastError = 'Сервер ИИ временно перегружен';
 
-    clearTimeout(timeout);
-    const raw = await apiRes.json();
-    if (!apiRes.ok) {
-      const msg = raw?.error?.message || 'Ошибка ответа от Gemini API';
-      return res.status(apiRes.status).json({ error: msg });
+    for (const modelName of models) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const apiRes = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            responseMimeType: 'application/json'
+          }
+        })
+      });
+
+      const raw = await apiRes.json();
+      if (apiRes.ok) {
+        const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+        const cleanJson = text.replace(/```json|```/g, '').trim();
+        const items = JSON.parse(cleanJson);
+        return res.status(200).json({ items: Array.isArray(items) ? items : [items] });
+      }
+
+      lastError = raw?.error?.message || lastError;
     }
 
-    const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-    const cleanJson = text.replace(/```json|```/g, '').trim();
-    const items = JSON.parse(cleanJson);
-
-    return res.status(200).json({ items: Array.isArray(items) ? items : [items] });
+    return res.status(503).json({ error: `${lastError}. Подождите 10–15 секунд и нажмите «Проверить по нормам» ещё раз.` });
   } catch (error) {
-    clearTimeout(timeout);
-    if (error.name === 'AbortError') {
-      return res.status(504).json({ error: 'Сервер ИИ думал дольше 9 секунд. Попробуйте загрузить 1 фото поменьше и нажать ещё раз.' });
-    }
     return res.status(500).json({ error: error.message || 'Внутренняя ошибка сервера' });
   }
 }
