@@ -3,6 +3,9 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Метод не поддерживается' });
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
+
   try {
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
@@ -15,7 +18,7 @@ export default async function handler(req, res) {
     }
 
     const parts = [
-      { text: `${prompt}\n\nДанные от пользователя: ${measurements || 'не указаны'}` }
+      { text: `${prompt}\n\nОтвечай максимально кратко. Данные: ${measurements || 'нет'}` }
     ];
 
     for (const imgDataUrl of images) {
@@ -34,14 +37,17 @@ export default async function handler(req, res) {
     const apiRes = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         contents: [{ role: 'user', parts }],
         generationConfig: {
-          responseMimeType: 'application/json'
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingBudget: 0 }
         }
       })
     });
 
+    clearTimeout(timeout);
     const raw = await apiRes.json();
     if (!apiRes.ok) {
       const msg = raw?.error?.message || 'Ошибка ответа от Gemini API';
@@ -54,6 +60,10 @@ export default async function handler(req, res) {
 
     return res.status(200).json({ items: Array.isArray(items) ? items : [items] });
   } catch (error) {
+    clearTimeout(timeout);
+    if (error.name === 'AbortError') {
+      return res.status(504).json({ error: 'Сервер ИИ думал дольше 9 секунд. Попробуйте загрузить 1 фото поменьше и нажать ещё раз.' });
+    }
     return res.status(500).json({ error: error.message || 'Внутренняя ошибка сервера' });
   }
 }
