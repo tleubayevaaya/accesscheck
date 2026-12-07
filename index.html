@@ -36,10 +36,29 @@
       padding: 20px; margin-bottom: 16px; box-shadow: 0 8px 24px rgba(13, 148, 136, 0.08);
     }
     label { display: block; font-weight: 600; margin-bottom: 8px; font-size: 0.95rem; }
-    select, input[type="number"], input[type="file"] {
+    select, input[type="number"], input[type="file"], input[type="email"], input[type="password"] {
       width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border);
       background: var(--bg); color: var(--text); font-size: 1rem; margin-bottom: 14px;
     }
+    .auth-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .auth-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    @media (max-width: 480px) { .auth-row { grid-template-columns: 1fr; } }
+    .btn-secondary {
+      padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-weight: 600; cursor: pointer;
+    }
+    .btn-outline {
+      padding: 10px 14px; border-radius: 10px; border: 1px solid #0ea5e9;
+      background: transparent; color: #0ea5e9; font-weight: 600; cursor: pointer;
+    }
+    .auth-meta { font-size: 0.9rem; color: var(--muted); margin-bottom: 10px; }
+    .history-item {
+      padding: 12px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--bg); margin-bottom: 10px;
+    }
+    .history-meta { font-size: 0.82rem; color: var(--muted); margin-bottom: 4px; }
+    .history-title { font-weight: 700; font-size: 0.95rem; }
+    .history-summary { font-size: 0.88rem; margin-top: 4px; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     @media (max-width: 480px) { .grid { grid-template-columns: 1fr; } }
     .preview-box { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -63,6 +82,7 @@
     pre { white-space: pre-wrap; background: var(--card); padding: 12px; border-radius: 12px; border: 1px solid var(--border); overflow-x: auto; }
     .disclaimer { text-align: center; font-size: 0.85rem; color: var(--muted); margin-top: 24px; }
   </style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 <div class="container">
@@ -70,6 +90,27 @@
     <h1>AccessCheck</h1>
     <div class="subtitle">ИИ-проверка доступности для МГН по СП РК 3.06-101-2012</div>
   </header>
+
+  <div class="card" id="accountCard">
+    <label>Аккаунт и история проверок</label>
+    <div class="auth-meta" id="authStatus">Гость — проверка доступна без входа, но история сохраняется только после входа в аккаунт.</div>
+    <div id="authFormBox">
+      <div class="auth-row">
+        <input type="email" id="authEmail" placeholder="Email аккаунта">
+        <input type="password" id="authPassword" placeholder="Пароль (не менее 6 символов)">
+      </div>
+      <div class="auth-actions">
+        <button type="button" class="btn-secondary" id="loginBtn" onclick="signInUser()">Войти</button>
+        <button type="button" class="btn-outline" id="registerBtn" onclick="signUpUser()">Создать аккаунт</button>
+      </div>
+    </div>
+    <div id="loggedInBox" style="display:none;">
+      <div class="auth-actions">
+        <button type="button" class="btn-secondary" onclick="loadUserHistory()">Обновить историю</button>
+        <button type="button" class="btn-outline" onclick="signOutUser()">Выйти</button>
+      </div>
+    </div>
+  </div>
 
   <div class="card">
     <label>1. Загрузите 1–3 фото (вход, пандус, порог, санузел)</label>
@@ -98,6 +139,11 @@
   </div>
 
   <div id="results"></div>
+
+  <div class="card" id="historyCard" style="display:none;">
+    <label>История предыдущих запросов и результатов</label>
+    <div id="historyList">Загрузка истории...</div>
+  </div>
 
   <details>
     <summary>Как это работает (показать системный промпт)</summary>
@@ -144,6 +190,127 @@
 
   document.getElementById('promptView').textContent = SYSTEM_PROMPT;
   let compressedImages = [];
+  let supabaseClient = null;
+  let currentUser = null;
+
+  async function initSupabase() {
+    try {
+      const res = await fetch('/api/config');
+      if (!res.ok) return;
+      const cfg = await res.json();
+      if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase) return;
+
+      supabaseClient = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+      const { data } = await supabaseClient.auth.getSession();
+      handleSessionUser(data?.session?.user || null);
+
+      supabaseClient.auth.onAuthStateChange((_event, session) => {
+        handleSessionUser(session?.user || null);
+      });
+    } catch (_) {
+      // Если переменные Supabase ещё не заданы, основная проверка продолжает работать
+    }
+  }
+
+  function handleSessionUser(user) {
+    currentUser = user;
+    const statusEl = document.getElementById('authStatus');
+    const formBox = document.getElementById('authFormBox');
+    const loggedBox = document.getElementById('loggedInBox');
+    const historyCard = document.getElementById('historyCard');
+
+    if (user) {
+      statusEl.textContent = `Вы вошли как: ${user.email}`;
+      formBox.style.display = 'none';
+      loggedBox.style.display = 'block';
+      historyCard.style.display = 'block';
+      loadUserHistory();
+    } else {
+      statusEl.textContent = 'Гость — проверка доступна без входа, но история сохраняется только после входа в аккаунт.';
+      formBox.style.display = 'block';
+      loggedBox.style.display = 'none';
+      historyCard.style.display = 'none';
+    }
+  }
+
+  async function signUpUser() {
+    if (!supabaseClient) return alert('Supabase не настроен в переменных окружения Vercel.');
+    const email = document.getElementById('authEmail').value.trim();
+    const password = document.getElementById('authPassword').value;
+    if (!email || password.length < 6) {
+      return alert('Введите корректный email и пароль длиной от 6 символов.');
+    }
+    const { error } = await supabaseClient.auth.signUp({ email, password });
+    if (error) return alert('Ошибка регистрации: ' + error.message);
+    alert('Аккаунт создан! Если включено подтверждение почты, проверьте письмо или нажмите «Войти».');
+  }
+
+  async function signInUser() {
+    if (!supabaseClient) return alert('Supabase не настроен в переменных окружения Vercel.');
+    const email = document.getElementById('authEmail').value.trim();
+    const password = document.getElementById('authPassword').value;
+    if (!email || !password) return alert('Введите email и пароль.');
+    const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if (error) return alert('Ошибка входа: ' + error.message);
+  }
+
+  async function signOutUser() {
+    if (!supabaseClient) return;
+    await supabaseClient.auth.signOut();
+  }
+
+  async function saveHistoryRecord(objType, measurements, items) {
+    if (!supabaseClient || !currentUser || !Array.isArray(items)) return;
+    const { error } = await supabaseClient.from('check_history').insert({
+      user_id: currentUser.id,
+      object_type: objType,
+      measurements,
+      items
+    });
+    if (!error) {
+      await loadUserHistory();
+    }
+  }
+
+  async function loadUserHistory() {
+    const listEl = document.getElementById('historyList');
+    if (!supabaseClient || !currentUser || !listEl) return;
+    listEl.innerHTML = 'Загрузка истории...';
+
+    const { data, error } = await supabaseClient
+      .from('check_history')
+      .select('id, object_type, measurements, items, created_at')
+      .order('created_at', { ascending: false })
+      .limit(20);
+
+    if (error) {
+      listEl.innerHTML = `<div class="history-summary">Ошибка загрузки истории: ${error.message}</div>`;
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      listEl.innerHTML = '<div class="history-summary">История пока пуста. Выполните проверку выше — результат сохранится здесь.</div>';
+      return;
+    }
+
+    listEl.innerHTML = data.map((row) => {
+      const dt = new Date(row.created_at).toLocaleString('ru-RU');
+      const itemsArr = Array.isArray(row.items) ? row.items : [];
+      const detailsText = itemsArr
+        .map((it) => `${it.element || 'Элемент'}: ${it.seen || ''}${it.fix ? ` (${it.fix})` : ''}`)
+        .join(' • ');
+
+      return `
+        <div class="history-item">
+          <div class="history-meta">${dt} • ${row.object_type}</div>
+          <div class="history-title">Замеры: ${row.measurements || 'не указаны'} — пунктов: ${itemsArr.length}</div>
+          <div class="history-summary">${detailsText || 'Нет деталей'}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  initSupabase();
 
   document.getElementById('photos').addEventListener('change', async (e) => {
     const files = Array.from(e.target.files).slice(0, 3);
@@ -193,8 +360,9 @@
     btn.textContent = 'Анализируем фото... (10–15 сек)';
     resultsDiv.innerHTML = '';
 
+    const objType = document.getElementById('objType').value;
     const measurements = [
-      `Тип объекта: ${document.getElementById('objType').value}`,
+      `Тип объекта: ${objType}`,
       document.getElementById('threshold').value ? `Высота порога: ${document.getElementById('threshold').value} мм` : '',
       document.getElementById('doorWidth').value ? `Ширина двери: ${document.getElementById('doorWidth').value} см` : '',
       document.getElementById('rampLen').value ? `Длина пандуса: ${document.getElementById('rampLen').value} м` : '',
@@ -214,6 +382,7 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Ошибка сервера');
       renderCards(data.items);
+      await saveHistoryRecord(objType, measurements, data.items);
     } catch (err) {
       resultsDiv.innerHTML = `<div class="card status-violation">Ошибка: ${err.message}</div>`;
     } finally {
